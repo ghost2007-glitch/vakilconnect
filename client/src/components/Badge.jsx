@@ -15,27 +15,31 @@ export function BarVerifiedBadge({ label, size = 'sm' }) {
   );
 }
 
-export function StatusBadge({ status }) {
-  const styles = {
-    Confirmed: 'bg-success-container text-on-success-container',
-    Verified: 'bg-success-container text-on-success-container',
-    Accepted: 'bg-success-container text-on-success-container',
-    'Awaiting Confirmation': 'bg-warning-container text-on-warning-container',
-    Pending: 'bg-warning-container text-on-warning-container',
-    Declined: 'bg-light-error-container text-light-on-error-container',
-    Rejected: 'bg-light-error-container text-light-on-error-container',
-    Cancelled: 'bg-light-error-container text-light-on-error-container',
-    Completed: 'bg-light-surface-container text-light-on-surface',
-  };
+const STATUS_CONFIG = {
+  confirmed: { label: 'Confirmed', classes: 'bg-success-container text-on-success-container' },
+  Confirmed: { label: 'Confirmed', classes: 'bg-success-container text-on-success-container' },
+  Verified: { label: 'Verified', classes: 'bg-success-container text-on-success-container' },
+  pending: { label: 'Pending', classes: 'bg-warning-container text-on-warning-container' },
+  Pending: { label: 'Pending', classes: 'bg-warning-container text-on-warning-container' },
+  cancelled: { label: 'Cancelled', classes: 'bg-light-error-container text-light-on-error-container' },
+  Cancelled: { label: 'Cancelled', classes: 'bg-light-error-container text-light-on-error-container' },
+  Rejected: { label: 'Rejected', classes: 'bg-light-error-container text-light-on-error-container' },
+  completed: { label: 'Completed', classes: 'bg-light-surface-container text-light-on-surface' },
+  Completed: { label: 'Completed', classes: 'bg-light-surface-container text-light-on-surface' },
+};
 
-  const badgeClass = styles[status] || 'bg-light-surface-container text-light-on-surface';
+export function StatusBadge({ status }) {
+  const config = STATUS_CONFIG[status] || {
+    label: status,
+    classes: 'bg-light-surface-container text-light-on-surface',
+  };
 
   return (
     <span
       role="status"
-      className={`inline-flex items-center px-2.5 py-0.5 rounded-full font-label text-label-md shrink-0 ${badgeClass}`}
+      className={`inline-flex items-center px-2.5 py-0.5 rounded-full font-label text-label-md shrink-0 ${config.classes}`}
     >
-      {status}
+      {config.label}
     </span>
   );
 }

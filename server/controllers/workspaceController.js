@@ -1,3 +1,4 @@
+import Availability from '../models/Availability.js';
 import Booking from '../models/Booking.js';
 import LawyerProfile from '../models/LawyerProfile.js';
 
@@ -8,26 +9,37 @@ function parsePagination(query) {
   return { page, limit, skip: (page - 1) * limit };
 }
 
+const VALID_LAWYER_TRANSITIONS = {
+  pending: new Set(['confirmed', 'cancelled']),
+  confirmed: new Set(['completed', 'cancelled']),
+  completed: new Set([]),
+  cancelled: new Set([]),
+};
+
 export async function getLawyerDashboard(req, res, next) {
   try {
     const { page, limit, skip } = parsePagination(req.query);
 
-    const [profile, requests, totalRequests, pendingCount] = await Promise.all([
+    const [profile, availability, requests, totalRequests, pendingCount] = await Promise.all([
       LawyerProfile.findOne({ user: req.user._id })
         .select(
-          'slug name barEnrolmentNo stateBarCouncil practiceAreas city languages courtsList courtsSummary about image weeklyAvailability verificationStatus'
+          'slug name barEnrolmentNo stateBarCouncil practiceAreas city languages courtsList courtsSummary about image verificationStatus'
         )
         .lean(),
-      Booking.find({ lawyerUser: req.user._id })
-        .select('reference clientName practiceTopic date slot matterSummary status createdAt')
+      Availability.findOne({ lawyer: req.user._id })
+        .select('weeklySchedule exceptions timezoneOffsetMinutes')
+        .lean(),
+      Booking.find({ lawyer: req.user._id })
+        .select('reference clientName practiceTopic slotStart slotEnd matterSummary status isActive meetingLink createdAt')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
         .lean(),
-      Booking.countDocuments({ lawyerUser: req.user._id }),
+      Booking.countDocuments({ lawyer: req.user._id }),
       Booking.countDocuments({
-        lawyerUser: req.user._id,
-        status: 'Awaiting Confirmation',
+        lawyer: req.user._id,
+        status: 'pending',
+        isActive: true,
       }),
     ]);
 
@@ -36,10 +48,17 @@ export async function getLawyerDashboard(req, res, next) {
       message: 'Lawyer dashboard verified via httpOnly JWT & RBAC.',
       user: req.user.toSafeObject(),
       profile: profile ? { ...profile, id: profile._id.toString(), _id: undefined } : null,
+      availability: availability
+        ? {
+            weeklySchedule: availability.weeklySchedule || [],
+            exceptions: availability.exceptions || [],
+          }
+        : null,
       requests: requests.map((r) => ({ ...r, id: r._id.toString(), _id: undefined })),
       summary: {
         pendingRequests: pendingCount,
-        activeWeeklyDays: profile?.weeklyAvailability?.filter((d) => d.enabled).length || 0,
+        activeWeeklyDays:
+          availability?.weeklySchedule?.filter((d) => d.enabled).length || 0,
       },
       pagination: {
         page,
@@ -56,11 +75,11 @@ export async function getLawyerDashboard(req, res, next) {
 export async function getLawyerRequests(req, res, next) {
   try {
     const { page, limit, skip } = parsePagination(req.query);
-    const filter = { lawyerUser: req.user._id };
+    const filter = { lawyer: req.user._id };
 
     const [requests, total] = await Promise.all([
       Booking.find(filter)
-        .select('reference clientName practiceTopic date slot matterSummary status createdAt')
+        .select('reference clientName practiceTopic slotStart slotEnd matterSummary status isActive meetingLink createdAt')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
@@ -89,15 +108,27 @@ export async function updateLawyerRequest(req, res, next) {
       return res.status(404).json({ message: 'Booking request not found.' });
     }
 
-    if (booking.lawyerUser.toString() !== req.user._id.toString()) {
+    if (booking.lawyer.toString() !== req.user._id.toString()) {
       return res.status(403).json({
         message: 'Forbidden: you can only respond to your own consultation requests.',
       });
     }
 
-    booking.status = req.body.status;
-    await booking.save();
+    const nextStatus = req.body.status;
+    const allowed = VALID_LAWYER_TRANSITIONS[booking.status];
+    if (!allowed || !allowed.has(nextStatus)) {
+      return res.status(400).json({
+        message: `Invalid status transition from '${booking.status}' to '${nextStatus}'.`,
+      });
+    }
 
+    booking.status = nextStatus;
+    booking.isActive = nextStatus === 'pending' || nextStatus === 'confirmed';
+    if (nextStatus === 'confirmed' && !booking.meetingLink) {
+      booking.meetingLink = `https://meet.vakilconnect.demo/room/${booking.reference.toLowerCase()}`;
+    }
+
+    await booking.save();
     return res.status(200).json({ request: booking.toJSON() });
   } catch (err) {
     return next(err);
@@ -146,19 +177,26 @@ export async function updateLawyerProfile(req, res, next) {
 
 export async function updateLawyerAvailability(req, res, next) {
   try {
-    const { weeklyAvailability } = req.body;
+    const { weeklySchedule, exceptions } = req.body;
 
-    const profile = await LawyerProfile.findOneAndUpdate(
-      { user: req.user._id },
-      { $set: { weeklyAvailability } },
-      { new: true, runValidators: true }
-    );
-
+    const profile = await LawyerProfile.findOne({ user: req.user._id }).select('_id');
     if (!profile) {
       return res.status(404).json({ message: 'Advocate profile not found for this account.' });
     }
 
-    return res.status(200).json({ profile: profile.toJSON() });
+    const availability = await Availability.findOneAndUpdate(
+      { lawyer: req.user._id },
+      {
+        $set: {
+          lawyerProfile: profile._id,
+          weeklySchedule,
+          exceptions,
+        },
+      },
+      { new: true, upsert: true, runValidators: true }
+    );
+
+    return res.status(200).json({ availability: availability.toJSON() });
   } catch (err) {
     return next(err);
   }

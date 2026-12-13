@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { BarVerifiedBadge, StatusBadge } from '../components/Badge';
 import api from '../services/api';
 import { useAuth } from '../services/AuthContext';
-import { formatShortDate } from '../services/vakilService';
+import { formatSlotDateTimeIST } from '../services/vakilService';
 
 export default function LawyerDashboardPage({ section = 'all' }) {
   const { user } = useAuth();
@@ -14,7 +14,10 @@ export default function LawyerDashboardPage({ section = 'all' }) {
     languages: '',
     about: '',
   });
-  const [availability, setAvailability] = useState([]);
+  const [weeklySchedule, setWeeklySchedule] = useState([]);
+  const [exceptions, setExceptions] = useState([]);
+  const [newDayOff, setNewDayOff] = useState('');
+  const [newDayOffReason, setNewDayOffReason] = useState('Court holiday');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [profileSaved, setProfileSaved] = useState(false);
@@ -34,7 +37,10 @@ export default function LawyerDashboardPage({ section = 'all' }) {
           languages: (data.profile.languages || []).join(', '),
           about: data.profile.about || '',
         });
-        setAvailability(data.profile.weeklyAvailability || []);
+      }
+      if (data.availability) {
+        setWeeklySchedule(data.availability.weeklySchedule || []);
+        setExceptions(data.availability.exceptions || []);
       }
     } catch (err) {
       setError(err.response?.data?.message || 'Unable to load advocate workspace.');
@@ -47,22 +53,38 @@ export default function LawyerDashboardPage({ section = 'all' }) {
     loadWorkspace();
   }, [loadWorkspace]);
 
-  const pendingCount = requests.filter((r) => r.status === 'Awaiting Confirmation').length;
+  const pendingCount = requests.filter((r) => r.status === 'pending').length;
 
-  const handleRequestAction = async (id, status) => {
+  const handleBookingTransition = async (id, endpoint) => {
     setError('');
     try {
-      const { data } = await api.patch(`/lawyer/requests/${id}`, { status });
-      setRequests((prev) => prev.map((r) => (r.id === id ? data.request : r)));
+      const { data } = await api.patch(`/bookings/${id}/${endpoint}`);
+      setRequests((prev) => prev.map((r) => (r.id === id ? data.booking : r)));
     } catch (err) {
       setError(err.response?.data?.message || 'Unable to update consultation request.');
     }
   };
 
-  const toggleDay = (dayName) => {
-    setAvailability((prev) =>
-      prev.map((d) => (d.day === dayName ? { ...d, enabled: !d.enabled } : d))
+  const updateDayField = (dayOfWeek, field, value) => {
+    setWeeklySchedule((prev) =>
+      prev.map((d) => (d.dayOfWeek === dayOfWeek ? { ...d, [field]: value } : d))
     );
+    setAvailabilitySaved(false);
+  };
+
+  const handleAddException = () => {
+    if (!newDayOff) return;
+    if (exceptions.some((ex) => ex.date === newDayOff)) return;
+    setExceptions((prev) => [
+      ...prev,
+      { date: newDayOff, isDayOff: true, reason: newDayOffReason.trim() || 'Day off' },
+    ]);
+    setNewDayOff('');
+    setAvailabilitySaved(false);
+  };
+
+  const handleRemoveException = (dateStr) => {
+    setExceptions((prev) => prev.filter((ex) => ex.date !== dateStr));
     setAvailabilitySaved(false);
   };
 
@@ -81,8 +103,12 @@ export default function LawyerDashboardPage({ section = 'all' }) {
   const handleAvailabilitySave = async () => {
     setError('');
     try {
-      const { data } = await api.put('/lawyer/availability', { weeklyAvailability: availability });
-      setAvailability(data.profile.weeklyAvailability || availability);
+      const { data } = await api.put('/lawyer/availability', {
+        weeklySchedule,
+        exceptions,
+      });
+      setWeeklySchedule(data.availability.weeklySchedule || weeklySchedule);
+      setExceptions(data.availability.exceptions || exceptions);
       setAvailabilitySaved(true);
     } catch (err) {
       setError(err.response?.data?.message || 'Unable to update weekly availability.');
@@ -151,7 +177,7 @@ export default function LawyerDashboardPage({ section = 'all' }) {
             <section className="flex flex-col gap-gutter-md">
               <div className="flex items-center justify-between">
                 <h2 className="font-headline text-headline-md text-light-primary">
-                  Incoming booking requests
+                  Consultation requests
                 </h2>
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-md tabular-nums">
                   {pendingCount} pending
@@ -171,7 +197,7 @@ export default function LawyerDashboardPage({ section = 'all' }) {
                             {req.clientName}
                           </h3>
                           <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                            {formatShortDate(req.date)} · {req.slot} IST
+                            {formatSlotDateTimeIST(req.slotStart)}
                           </span>
                         </div>
                         <p className="font-label text-label-md text-light-secondary">
@@ -181,27 +207,46 @@ export default function LawyerDashboardPage({ section = 'all' }) {
                           {req.matterSummary || 'Preliminary legal consultation request.'}
                         </p>
                       </div>
-                      <footer className="pt-gutter-sm border-t border-light-outline-variant flex items-center justify-end gap-gutter-sm">
-                        {req.status === 'Awaiting Confirmation' ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleRequestAction(req.id, 'Declined')}
-                              className="px-gutter-md py-2 rounded border border-light-error text-light-error font-label text-label-lg hover:bg-light-error-container"
-                            >
-                              Decline
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRequestAction(req.id, 'Confirmed')}
-                              className="px-gutter-lg py-2 rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container"
-                            >
-                              Accept Request
-                            </button>
-                          </>
-                        ) : (
-                          <StatusBadge status={req.status} />
-                        )}
+                      <footer className="pt-gutter-sm border-t border-light-outline-variant flex items-center justify-between gap-gutter-sm">
+                        <StatusBadge status={req.status} />
+                        <div className="flex items-center gap-gutter-sm">
+                          {req.status === 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleBookingTransition(req.id, 'decline')}
+                                className="px-gutter-md py-2 rounded border border-light-error text-light-error font-label text-label-lg hover:bg-light-error-container"
+                              >
+                                Decline
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleBookingTransition(req.id, 'accept')}
+                                className="px-gutter-lg py-2 rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container"
+                              >
+                                Accept Request
+                              </button>
+                            </>
+                          )}
+                          {req.status === 'confirmed' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleBookingTransition(req.id, 'cancel')}
+                                className="px-gutter-md py-2 rounded border border-light-outline-variant text-light-error font-label text-label-lg hover:bg-light-error-container"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleBookingTransition(req.id, 'complete')}
+                                className="px-gutter-md py-2 rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container"
+                              >
+                                Mark Completed
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </footer>
                     </article>
                   ))}
@@ -220,7 +265,7 @@ export default function LawyerDashboardPage({ section = 'all' }) {
               {showProfile && (
                 <section
                   className={`${
-                    showAvailability ? 'lg:col-span-6' : 'lg:col-span-8'
+                    showAvailability ? 'lg:col-span-5' : 'lg:col-span-8'
                   } bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-gutter-lg flex flex-col gap-gutter-md`}
                 >
                   <div className="pb-gutter-sm border-b border-light-outline-variant">
@@ -318,41 +363,75 @@ export default function LawyerDashboardPage({ section = 'all' }) {
               {showAvailability && (
                 <section
                   className={`${
-                    showProfile ? 'lg:col-span-6' : 'lg:col-span-8'
+                    showProfile ? 'lg:col-span-7' : 'lg:col-span-9'
                   } bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-gutter-lg flex flex-col gap-gutter-md`}
                 >
                   <div className="pb-gutter-sm border-b border-light-outline-variant">
                     <h2 className="font-headline text-headline-sm text-light-primary">
-                      Weekly availability
+                      Weekly availability &amp; days off
                     </h2>
                     <p className="text-body-sm text-light-on-surface-variant">
-                      Set recurring consultation hours (IST)
+                      Configure recurring consultation hours (IST) and slot duration
                     </p>
                   </div>
 
                   <div className="flex flex-col divide-y divide-light-outline-variant">
-                    {availability.map((item) => (
+                    {weeklySchedule.map((item) => (
                       <div
-                        key={item.day}
-                        className="py-3 flex items-center justify-between gap-gutter-sm"
+                        key={item.dayOfWeek}
+                        className="py-3 flex flex-wrap items-center justify-between gap-gutter-sm"
                       >
                         <label
-                          className={`flex items-center gap-gutter-sm font-title text-title-md cursor-pointer ${
+                          className={`flex items-center gap-gutter-sm font-title text-title-md cursor-pointer min-w-[130px] ${
                             item.enabled ? 'text-light-primary' : 'text-light-on-surface-variant'
                           }`}
                         >
                           <input
                             type="checkbox"
                             checked={item.enabled}
-                            onChange={() => toggleDay(item.day)}
+                            onChange={(e) =>
+                              updateDayField(item.dayOfWeek, 'enabled', e.target.checked)
+                            }
                             className="rounded border-light-outline text-light-primary focus:ring-light-primary"
                           />
-                          <span>{item.day}</span>
+                          <span>{item.dayName}</span>
                         </label>
+
                         {item.enabled ? (
-                          <span className="font-mono text-mono-sm text-light-on-surface tabular-nums">
-                            {item.hours}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-gutter-xs">
+                            <input
+                              type="time"
+                              value={item.startTime}
+                              onChange={(e) =>
+                                updateDayField(item.dayOfWeek, 'startTime', e.target.value)
+                              }
+                              className="rounded border border-light-outline-variant px-2 py-1 text-body-sm tabular-nums"
+                            />
+                            <span className="text-light-on-surface-variant">–</span>
+                            <input
+                              type="time"
+                              value={item.endTime}
+                              onChange={(e) =>
+                                updateDayField(item.dayOfWeek, 'endTime', e.target.value)
+                              }
+                              className="rounded border border-light-outline-variant px-2 py-1 text-body-sm tabular-nums"
+                            />
+                            <select
+                              value={item.slotDurationMinutes}
+                              onChange={(e) =>
+                                updateDayField(
+                                  item.dayOfWeek,
+                                  'slotDurationMinutes',
+                                  Number(e.target.value)
+                                )
+                              }
+                              className="rounded border border-light-outline-variant px-2 py-1 text-body-sm tabular-nums"
+                            >
+                              <option value={30}>30m</option>
+                              <option value={45}>45m</option>
+                              <option value={60}>60m</option>
+                            </select>
+                          </div>
                         ) : (
                           <span className="font-body text-body-sm text-light-on-surface-variant">
                             Unavailable
@@ -360,6 +439,56 @@ export default function LawyerDashboardPage({ section = 'all' }) {
                         )}
                       </div>
                     ))}
+                  </div>
+
+                  {/* Date-Specific Exceptions */}
+                  <div className="pt-gutter-sm border-t border-light-outline-variant flex flex-col gap-gutter-sm">
+                    <h3 className="font-label text-label-md text-light-primary">
+                      Date exceptions (Days off)
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-gutter-sm">
+                      <input
+                        type="date"
+                        value={newDayOff}
+                        onChange={(e) => setNewDayOff(e.target.value)}
+                        className="rounded border border-light-outline-variant px-2.5 py-1.5 text-body-sm"
+                      />
+                      <input
+                        type="text"
+                        value={newDayOffReason}
+                        onChange={(e) => setNewDayOffReason(e.target.value)}
+                        placeholder="Reason (e.g., Court holiday)"
+                        className="rounded border border-light-outline-variant px-2.5 py-1.5 text-body-sm flex-1 min-w-[160px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddException}
+                        className="px-gutter-md py-1.5 rounded border border-light-outline-variant font-label text-label-md text-light-primary hover:bg-light-surface-container-low"
+                      >
+                        Add Day Off
+                      </button>
+                    </div>
+                    {exceptions.length > 0 && (
+                      <div className="flex flex-wrap gap-gutter-xs">
+                        {exceptions.map((ex) => (
+                          <span
+                            key={ex.date}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-light-surface-container-low border border-light-outline-variant text-body-sm"
+                          >
+                            <span className="font-mono text-mono-sm">{ex.date}</span>
+                            <span className="text-light-on-surface-variant">({ex.reason})</span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveException(ex.date)}
+                              aria-label={`Remove ${ex.date}`}
+                              className="text-light-error hover:underline"
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between gap-gutter-sm pt-gutter-xs">

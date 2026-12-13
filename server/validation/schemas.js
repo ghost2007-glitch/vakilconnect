@@ -45,8 +45,9 @@ export const loginSchema = z
 export const createBookingSchema = z
   .object({
     lawyerId: z.string().regex(/^[a-fA-F0-9]{24}$/, 'Invalid lawyer ID'),
-    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format'),
-    slot: z.string().trim().min(4).max(20),
+    slotStart: z
+      .string({ message: 'slotStart is required' })
+      .datetime({ message: 'slotStart must be a valid UTC ISO-8601 timestamp' }),
     matterSummary: z.string().trim().max(500).optional().default(''),
   })
   .strict();
@@ -54,17 +55,16 @@ export const createBookingSchema = z
 export const clientBookingUpdateSchema = z
   .object({
     action: z.enum(['cancel', 'reschedule']),
-    date: z
+    slotStart: z
       .string()
-      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format')
+      .datetime({ message: 'slotStart must be a valid UTC ISO-8601 timestamp' })
       .optional(),
-    slot: z.string().trim().min(4).max(20).optional(),
   })
   .strict();
 
 export const lawyerRequestUpdateSchema = z
   .object({
-    status: z.enum(['Confirmed', 'Declined']),
+    status: z.enum(['confirmed', 'completed', 'cancelled']),
   })
   .strict();
 
@@ -79,26 +79,42 @@ export const lawyerProfileUpdateSchema = z
 
 export const lawyerAvailabilityUpdateSchema = z
   .object({
-    weeklyAvailability: z
+    weeklySchedule: z
       .array(
         z
           .object({
-            day: z.enum([
+            dayOfWeek: z.number().int().min(0).max(6),
+            dayName: z.enum([
+              'Sunday',
               'Monday',
               'Tuesday',
               'Wednesday',
               'Thursday',
               'Friday',
               'Saturday',
-              'Sunday',
             ]),
             enabled: z.boolean(),
-            hours: z.string().trim().min(3).max(40),
+            startTime: z.string().regex(/^\d{2}:\d{2}$/, 'startTime must be HH:mm'),
+            endTime: z.string().regex(/^\d{2}:\d{2}$/, 'endTime must be HH:mm'),
+            slotDurationMinutes: z.number().int().min(15).max(120),
           })
           .strict()
       )
       .min(1)
       .max(7),
+    exceptions: z
+      .array(
+        z
+          .object({
+            date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Exception date must be YYYY-MM-DD'),
+            isDayOff: z.boolean().default(true),
+            reason: z.string().trim().max(120).optional().default('Day off'),
+          })
+          .strict()
+      )
+      .max(60)
+      .optional()
+      .default([]),
   })
   .strict();
 

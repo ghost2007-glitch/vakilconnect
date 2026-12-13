@@ -4,6 +4,7 @@ import {
   getCookieOptions,
   JWT_SIGN_OPTIONS,
 } from '../middleware/authMiddleware.js';
+import Availability from '../models/Availability.js';
 import LawyerProfile from '../models/LawyerProfile.js';
 import User from '../models/User.js';
 
@@ -45,7 +46,7 @@ export async function register(req, res, next) {
 
     if (role === 'lawyer') {
       const enrolmentNum = `IND/${Math.floor(1000 + Math.random() * 8999)}/${new Date().getFullYear()}`;
-      await LawyerProfile.create({
+      const profile = await LawyerProfile.create({
         user: user._id,
         slug: makeSlug(name),
         name,
@@ -62,6 +63,11 @@ export async function register(req, res, next) {
         courtsList: ['High Court of Delhi'],
         about: `${name} is a registered advocate on VakilConnect available for preliminary legal consultations.`,
         verificationStatus: 'Pending',
+      });
+
+      await Availability.create({
+        lawyer: user._id,
+        lawyerProfile: profile._id,
       });
     }
 

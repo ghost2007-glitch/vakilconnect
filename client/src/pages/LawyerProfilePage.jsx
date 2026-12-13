@@ -1,9 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { BarVerifiedBadge } from '../components/Badge';
 import api from '../services/api';
 import { useAuth } from '../services/AuthContext';
-import { formatConsultationDate } from '../services/vakilService';
+import {
+  formatConsultationDate,
+  formatSlotTimeIST,
+  getTomorrowDateStr,
+} from '../services/vakilService';
 
 export default function LawyerProfilePage() {
   const { slug } = useParams();
@@ -14,8 +18,13 @@ export default function LawyerProfilePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [selectedDate, setSelectedDate] = useState('2026-12-20');
-  const [selectedTime, setSelectedTime] = useState('11:30 AM');
+  const [selectedDate, setSelectedDate] = useState(getTomorrowDateStr);
+  const [slots, setSlots] = useState([]);
+  const [slotsLoading, setSlotsLoading] = useState(true);
+  const [isDayOff, setIsDayOff] = useState(false);
+  const [dayOffReason, setDayOffReason] = useState('');
+  const [selectedSlotStart, setSelectedSlotStart] = useState('');
+
   const [matterNote, setMatterNote] = useState('');
   const [bookingError, setBookingError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -26,17 +35,9 @@ export default function LawyerProfilePage() {
     setError('');
 
     api
-      .get(`/lawyers/${slug || 'arjun-mehta'}`, { params: { date: selectedDate } })
+      .get(`/lawyers/${slug || 'arjun-mehta'}`)
       .then(({ data }) => {
-        if (!active) return;
-        const fetched = data.lawyer;
-        setLawyer(fetched);
-
-        const booked = new Set(fetched.bookedSlots || []);
-        const firstOpen = (fetched.availableSlots || []).find((slot) => !booked.has(slot));
-        if (firstOpen && (booked.has(selectedTime) || !(fetched.availableSlots || []).includes(selectedTime))) {
-          setSelectedTime(firstOpen);
-        }
+        if (active) setLawyer(data.lawyer);
       })
       .catch((err) => {
         if (active) {
@@ -50,12 +51,42 @@ export default function LawyerProfilePage() {
     return () => {
       active = false;
     };
+  }, [slug]);
+
+  const fetchSlots = useCallback(async () => {
+    setSlotsLoading(true);
+    try {
+      const { data } = await api.get(`/lawyers/${slug || 'arjun-mehta'}/slots`, {
+        params: { date: selectedDate },
+      });
+      const nextSlots = data.slots || [];
+      setSlots(nextSlots);
+      setIsDayOff(Boolean(data.isDayOff));
+      setDayOffReason(data.reason || '');
+
+      setSelectedSlotStart((prev) => {
+        const stillAvailable = nextSlots.find((s) => s.slotStart === prev && s.available);
+        if (stillAvailable) return prev;
+        const firstAvailable = nextSlots.find((s) => s.available);
+        return firstAvailable ? firstAvailable.slotStart : '';
+      });
+    } catch {
+      setSlots([]);
+      setSelectedSlotStart('');
+    } finally {
+      setSlotsLoading(false);
+    }
   }, [slug, selectedDate]);
+
+  useEffect(() => {
+    fetchSlots();
+  }, [fetchSlots]);
 
   const isNonClientLoggedIn = isAuthenticated && user?.role !== 'client';
 
   const handleConfirmBooking = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     setBookingError('');
 
     if (!isAuthenticated) {
@@ -70,19 +101,28 @@ export default function LawyerProfilePage() {
       return;
     }
 
+    if (!selectedSlotStart) {
+      setBookingError('Please select an available consultation slot.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const { data } = await api.post('/bookings', {
-        lawyerId: lawyer.id,
-        date: selectedDate,
-        slot: selectedTime,
+        lawyerId: lawyer.userId || lawyer.id,
+        slotStart: selectedSlotStart,
         matterSummary: matterNote.trim(),
       });
-      navigate('/client/booking-confirmation', { state: { booking: data.booking } });
+      navigate('/client/bookings', { state: { newBooking: data.booking } });
     } catch (err) {
-      setBookingError(
-        err.response?.data?.message || 'Unable to confirm consultation call. Please try another slot.'
-      );
+      const status = err.response?.status;
+      const message =
+        err.response?.data?.message || 'Unable to confirm consultation call. Please try another slot.';
+      setBookingError(message);
+
+      if (status === 409) {
+        await fetchSlots();
+      }
     } finally {
       setSubmitting(false);
     }
@@ -107,9 +147,6 @@ export default function LawyerProfilePage() {
       </main>
     );
   }
-
-  const bookedSet = new Set(lawyer.bookedSlots || []);
-  const slots = lawyer.availableSlots || ['10:00 AM', '11:30 AM', '03:00 PM', '04:30 PM', '06:00 PM'];
 
   return (
     <main className="flex-1 max-w-7xl w-full mx-auto px-gutter-md sm:px-gutter-lg lg:px-gutter-xl py-gutter-xl">
@@ -229,7 +266,7 @@ export default function LawyerProfilePage() {
             {bookingError && (
               <div
                 role="alert"
-                className="px-gutter-sm py-2 rounded bg-light-error-container text-light-on-error-container text-body-sm font-label"
+                className="px-gutter-sm py-2.5 rounded bg-light-error-container text-light-on-error-container text-body-sm font-label"
               >
                 {bookingError}
               </div>
@@ -242,56 +279,86 @@ export default function LawyerProfilePage() {
               <input
                 id="consult-date"
                 type="date"
+                min={new Date().toISOString().slice(0, 10)}
                 value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
+                onChange={(e) => {
+                  setBookingError('');
+                  setSelectedDate(e.target.value);
+                }}
                 required
                 className="w-full rounded border border-light-outline-variant bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface tabular-nums focus:border-light-primary focus:ring-1 focus:ring-light-primary"
               />
             </div>
 
             <div className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-md text-light-primary">
-                Available time slots (IST)
-              </span>
-              <div
-                className="grid grid-cols-2 gap-gutter-sm"
-                role="radiogroup"
-                aria-label="Available time slots"
-              >
-                {slots.map((slot) => {
-                  const isBooked = bookedSet.has(slot);
-                  const isSelected = selectedTime === slot && !isBooked;
+              <div className="flex items-center justify-between">
+                <span className="font-label text-label-md text-light-primary">
+                  Available time slots (IST)
+                </span>
+                <button
+                  type="button"
+                  onClick={fetchSlots}
+                  disabled={slotsLoading}
+                  className="font-label text-label-sm text-light-secondary hover:underline disabled:opacity-50"
+                >
+                  Refresh
+                </button>
+              </div>
 
-                  if (isBooked) {
+              {slotsLoading ? (
+                <div className="py-4 text-center text-body-sm text-light-on-surface-variant">
+                  Checking slot availability...
+                </div>
+              ) : isDayOff || slots.length === 0 ? (
+                <div className="p-gutter-sm rounded bg-light-surface-container-low border border-light-outline-variant text-body-sm text-light-on-surface-variant">
+                  {dayOffReason || 'No consultation slots available on this date.'}
+                </div>
+              ) : (
+                <div
+                  className="grid grid-cols-2 gap-gutter-sm max-h-56 overflow-y-auto pr-1"
+                  role="radiogroup"
+                  aria-label="Available time slots"
+                >
+                  {slots.map((slot) => {
+                    const label = formatSlotTimeIST(slot.slotStart);
+                    const isBooked = !slot.available;
+                    const isSelected = selectedSlotStart === slot.slotStart && slot.available;
+
+                    if (isBooked) {
+                      return (
+                        <button
+                          key={slot.slotStart}
+                          type="button"
+                          disabled
+                          title="Already booked"
+                          className="px-3 py-2 rounded border border-light-outline-variant bg-light-surface-variant text-light-on-surface-variant cursor-not-allowed tabular-nums line-through"
+                        >
+                          {label}
+                        </button>
+                      );
+                    }
+
                     return (
                       <button
-                        key={slot}
+                        key={slot.slotStart}
                         type="button"
-                        disabled
-                        className="px-3 py-2 rounded border border-light-outline-variant bg-light-surface-variant text-light-on-surface-variant cursor-not-allowed tabular-nums line-through"
+                        aria-pressed={isSelected}
+                        onClick={() => {
+                          setBookingError('');
+                          setSelectedSlotStart(slot.slotStart);
+                        }}
+                        className={
+                          isSelected
+                            ? 'px-3 py-2 rounded border-2 border-light-primary bg-light-surface-container-low font-label text-label-lg text-light-primary tabular-nums'
+                            : 'px-3 py-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-body-md text-light-on-surface tabular-nums hover:border-light-primary'
+                        }
                       >
-                        {slot}
+                        {label}
                       </button>
                     );
-                  }
-
-                  return (
-                    <button
-                      key={slot}
-                      type="button"
-                      aria-pressed={isSelected}
-                      onClick={() => setSelectedTime(slot)}
-                      className={
-                        isSelected
-                          ? 'px-3 py-2 rounded border-2 border-light-primary bg-light-surface-container-low font-label text-label-lg text-light-primary tabular-nums'
-                          : 'px-3 py-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-body-md text-light-on-surface tabular-nums hover:border-light-primary'
-                      }
-                    >
-                      {slot}
-                    </button>
-                  );
-                })}
-              </div>
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col gap-gutter-xs">
@@ -311,7 +378,7 @@ export default function LawyerProfilePage() {
 
             <button
               type="submit"
-              disabled={submitting || isNonClientLoggedIn || bookedSet.has(selectedTime)}
+              disabled={submitting || isNonClientLoggedIn || (isAuthenticated && !selectedSlotStart)}
               className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-3 rounded bg-light-primary text-light-on-primary font-label text-label-lg transition-colors duration-state-change hover:bg-light-primary-container disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -323,13 +390,17 @@ export default function LawyerProfilePage() {
                   : isNonClientLoggedIn
                   ? 'Client Account Required'
                   : submitting
-                  ? 'Confirming...'
+                  ? 'Booking...'
                   : 'Confirm Consultation Call'}
               </span>
             </button>
 
             <p className="text-body-sm text-light-on-surface-variant text-center tabular-nums">
-              Selected: {formatConsultationDate(selectedDate)} · {selectedTime} IST
+              {selectedSlotStart
+                ? `Selected: ${formatConsultationDate(selectedDate)} · ${formatSlotTimeIST(
+                    selectedSlotStart
+                  )} IST`
+                : 'Select an available slot to book'}
             </p>
           </form>
         </aside>

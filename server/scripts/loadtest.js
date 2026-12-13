@@ -2,6 +2,11 @@ import autocannon from 'autocannon';
 
 const TARGET_URL = process.env.LOADTEST_URL || 'http://127.0.0.1:5000';
 
+function getFutureDate() {
+  const future = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+  return future.toISOString().slice(0, 10);
+}
+
 async function runLoadTest() {
   console.log(`Starting 100-concurrent-user load test against ${TARGET_URL} for 30 seconds...`);
 
@@ -9,6 +14,7 @@ async function runLoadTest() {
     email: 'client1@vakilconnect.demo',
     password: 'Demo@1234',
   });
+  const dateStr = getFutureDate();
 
   const result = await autocannon({
     url: TARGET_URL,
@@ -30,7 +36,7 @@ async function runLoadTest() {
       },
       {
         method: 'GET',
-        path: '/api/lawyers/arjun-mehta?date=2026-12-20',
+        path: `/api/lawyers/arjun-mehta/slots?date=${dateStr}`,
       },
     ],
   });

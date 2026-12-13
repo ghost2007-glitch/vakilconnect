@@ -128,16 +128,21 @@ vakilconnect/
 | `POST` | `/api/auth/logout` | Public | Clear authentication cookie |
 | `GET` | `/api/auth/me` | Authenticated | Return current authenticated user |
 | `GET` | `/api/lawyers` | Public | Paginated, filtered list of verified advocates |
-| `GET` | `/api/lawyers/:idOrSlug` | Public | Advocate profile + booked slots for `?date=YYYY-MM-DD` |
-| `POST` | `/api/bookings` | `client` | Create a consultation booking (unique slot protected) |
+| `GET` | `/api/lawyers/:id/slots` | Public | Generate UTC slots for `?date=YYYY-MM-DD`, mark booked, omit past |
+| `GET` | `/api/lawyers/:idOrSlug` | Public | Advocate profile details |
+| `POST` | `/api/bookings` | `client` | Create a `pending` consultation booking (rate-limited, atomic slot lock) |
+| `PATCH` | `/api/bookings/:id/cancel` | `client` / `lawyer` (owner) | Cancel booking (`status: cancelled`, `isActive: false`) freeing slot |
+| `PATCH` | `/api/bookings/:id/accept` | `lawyer` (owner) | Transition `pending` → `confirmed` and attach `meetingLink` |
+| `PATCH` | `/api/bookings/:id/decline` | `lawyer` (owner) | Transition `pending` → `cancelled` (`isActive: false`) |
+| `PATCH` | `/api/bookings/:id/complete` | `lawyer` (owner) | Transition `confirmed` → `completed` (`isActive: false`) |
 | `GET` | `/api/client/dashboard` | `client` | Client dashboard summary + paginated bookings |
 | `GET` | `/api/client/bookings` | `client` | Client's own paginated bookings |
 | `PATCH` | `/api/client/bookings/:id` | `client` (owner) | Cancel or reschedule own booking |
-| `GET` | `/api/lawyer/dashboard` | `lawyer` | Advocate profile + paginated incoming requests |
+| `GET` | `/api/lawyer/dashboard` | `lawyer` | Advocate profile, schedule, and paginated incoming requests |
 | `GET` | `/api/lawyer/requests` | `lawyer` | Paginated requests addressed to the advocate |
-| `PATCH` | `/api/lawyer/requests/:id` | `lawyer` (owner) | Confirm or decline an incoming booking request |
+| `PATCH` | `/api/lawyer/requests/:id` | `lawyer` (owner) | Validated status transition (`pending` → `confirmed`/`cancelled`, `confirmed` → `completed`/`cancelled`) |
 | `PUT` | `/api/lawyer/profile` | `lawyer` (owner) | Update advocate city, courts, languages, and bio |
-| `PUT` | `/api/lawyer/availability` | `lawyer` (owner) | Update recurring weekly availability |
+| `PUT` | `/api/lawyer/availability` | `lawyer` (owner) | Update weekly schedule (`startTime`, `endTime`, `slotDurationMinutes`) & days off |
 | `GET` | `/api/admin/dashboard` | `admin` | Paginated advocate verification queue |
 | `PATCH` | `/api/admin/verifications/:id` | `admin` | Set advocate verification status (`Verified`/`Rejected`/`Pending`) |
 
@@ -220,6 +225,21 @@ npm run dev
 | **Lawyer 3** | Adv. Rohan Deshmukh | `lawyer3@vakilconnect.demo` | `Demo@1234` | `/lawyer/dashboard` |
 | **Client 1** | Siddharth Rao | `client1@vakilconnect.demo` | `Demo@1234` | `/client/dashboard` |
 | **Client 2** | Neha Kulkarni | `client2@vakilconnect.demo` | `Demo@1234` | `/client/dashboard` |
+
+---
+
+## Preventing Double-Booking
+
+VakilConnect prevents race conditions and overlapping consultations at the database layer rather than relying on fragile "check-then-insert" application logic:
+
+- **Weekly Schedule & Exceptions (`server/models/Availability.js`):** Each advocate stores a weekly schedule (`dayOfWeek`, `startTime`, `endTime`, `slotDurationMinutes`) plus date-specific day-off exceptions. `GET /api/lawyers/:id/slots?date=YYYY-MM-DD` generates exact UTC slot windows (`slotStart`, `slotEnd`), excludes past timestamps, and marks slots currently held by active bookings as unavailable.
+- **Unique Partial Index (`uniq_active_lawyer_slot`):** The `Booking` schema enforces a unique partial index on `{ lawyer: 1, slotStart: 1 }` with `partialFilterExpression: { isActive: true }`. Mongoose `pre('validate')`, `pre('save')`, and `pre('findOneAndUpdate')` hooks automatically keep `isActive` synchronized (`true` for `pending` and `confirmed`; `false` for `completed` and `cancelled`). Startup `ensureIndexes()` runs `syncIndexes()` and verifies that `uniq_active_lawyer_slot` exists in MongoDB.
+- **Atomic `409 Conflict` Handling & UI Refresh:** `POST /api/bookings` validates that the slot belongs to the advocate's schedule, is in the future, and is not a self-booking, then inserts directly. When concurrent requests race for the same slot, MongoDB rejects losers with duplicate-key error `11000`, which the API maps to HTTP `409` (`"This slot was just booked by someone else. Please choose another time."`). On the frontend (`LawyerProfilePage.jsx`), receiving `409` displays the message and automatically refreshes the slot list while the submit button stays disabled during in-flight requests.
+- **Releasing Cancelled Slots & 24-Hour Expiration:** Cancelling (`PATCH /api/bookings/:id/cancel`) or declining (`PATCH /api/bookings/:id/decline`) sets `status: "cancelled"` and `isActive: false`, immediately freeing the slot for rebooking. A background job (`server/jobs/bookingExpiration.js`) cancels stale `pending` holds older than 24 hours.
+- **Concurrency Test Results (`npm run test:booking`):**
+  - Fired **50 simultaneous `POST /api/bookings` requests** from 50 distinct logged-in client accounts for the same lawyer and UTC `slotStart`.
+  - **Result:** Exactly **1 booking created (`201`)**, **49 rejected (`409 Conflict`)**, and **1 active booking document** persisted in MongoDB.
+  - Verified that cancelling the winning booking immediately frees the slot for rebooking (`201`), past and unscheduled slots are rejected (`400`), and cross-client/cross-lawyer ownership checks return `403`.
 
 ---
 

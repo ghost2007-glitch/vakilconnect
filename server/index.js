@@ -7,7 +7,8 @@ import mongoSanitize from 'express-mongo-sanitize';
 import helmet from 'helmet';
 import hpp from 'hpp';
 import mongoose from 'mongoose';
-import { connectDB } from './config/db.js';
+import { connectDB, ensureIndexes } from './config/db.js';
+import { startBookingExpirationJob } from './jobs/bookingExpiration.js';
 import { apiLimiter } from './middleware/securityMiddleware.js';
 import authRoutes from './routes/authRoutes.js';
 import bookingRoutes from './routes/bookingRoutes.js';
@@ -89,7 +90,9 @@ app.use((err, _req, res, _next) => {
     return res.status(400).json({ message: firstError });
   }
   if (err.code === 11000) {
-    return res.status(409).json({ message: 'Duplicate resource conflict.' });
+    return res.status(409).json({
+      message: 'This slot was just booked by someone else. Please choose another time.',
+    });
   }
   if (err.message === 'Origin not allowed by CORS policy') {
     return res.status(403).json({ message: err.message });
@@ -109,7 +112,10 @@ app.use((err, _req, res, _next) => {
 let server;
 
 connectDB()
-  .then(() => {
+  .then(async () => {
+    await ensureIndexes();
+    startBookingExpirationJob();
+
     server = app.listen(PORT, () => {
       console.log(`VakilConnect server listening on http://localhost:${PORT}`);
     });

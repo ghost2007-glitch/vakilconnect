@@ -1,12 +1,31 @@
 import mongoose from 'mongoose';
+import Availability from '../models/Availability.js';
 import Booking from '../models/Booking.js';
 import LawyerProfile from '../models/LawyerProfile.js';
+import {
+  generateScheduleSlotsForDate,
+  getUtcRangeForDate,
+} from '../services/slotService.js';
 
 function parsePagination(query) {
   const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
   const rawLimit = Number.parseInt(query.limit, 10) || 10;
   const limit = Math.min(20, Math.max(1, rawLimit));
   return { page, limit, skip: (page - 1) * limit };
+}
+
+async function resolveLawyerProfile(idOrSlug) {
+  if (!idOrSlug) return null;
+  const isObjectId = mongoose.Types.ObjectId.isValid(idOrSlug);
+  const query = isObjectId
+    ? { $or: [{ _id: idOrSlug }, { user: idOrSlug }] }
+    : { slug: String(idOrSlug).toLowerCase() };
+
+  return LawyerProfile.findOne(query)
+    .select(
+      'user slug name barEnrolmentNo stateBarCouncil practiceAreas practiceAreaKeys profileTags city languages languagesDetailed experienceYears courtsSummary courtsList about consultationFee durationMinutes image experienceTimeline weeklyAvailability verificationStatus'
+    )
+    .lean();
 }
 
 export async function listLawyers(req, res, next) {
@@ -24,7 +43,11 @@ export async function listLawyers(req, res, next) {
       }
     }
 
-    if (typeof req.query.city === 'string' && req.query.city.trim() && req.query.city !== 'All Cities') {
+    if (
+      typeof req.query.city === 'string' &&
+      req.query.city.trim() &&
+      req.query.city !== 'All Cities'
+    ) {
       const cityTerm = req.query.city.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       filter.city = new RegExp(`^${cityTerm}$`, 'i');
     }
@@ -45,7 +68,10 @@ export async function listLawyers(req, res, next) {
     }
 
     if (typeof req.query.search === 'string' && req.query.search.trim()) {
-      const escaped = req.query.search.trim().slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const escaped = req.query.search
+        .trim()
+        .slice(0, 80)
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const regex = new RegExp(escaped, 'i');
       filter.$or = [
         { name: regex },
@@ -56,7 +82,7 @@ export async function listLawyers(req, res, next) {
     }
 
     const projection =
-      'slug name barEnrolmentNo practiceAreas practiceAreaKeys city languages experienceYears courtsSummary consultationFee durationMinutes image';
+      'user slug name barEnrolmentNo practiceAreas practiceAreaKeys city languages experienceYears courtsSummary consultationFee durationMinutes image';
 
     const [lawyers, total] = await Promise.all([
       LawyerProfile.find(filter)
@@ -69,7 +95,13 @@ export async function listLawyers(req, res, next) {
     ]);
 
     return res.status(200).json({
-      lawyers: lawyers.map((l) => ({ ...l, id: l._id.toString(), _id: undefined })),
+      lawyers: lawyers.map((l) => ({
+        ...l,
+        id: l._id.toString(),
+        userId: l.user?.toString(),
+        _id: undefined,
+        user: undefined,
+      })),
       pagination: {
         page,
         limit,
@@ -84,39 +116,92 @@ export async function listLawyers(req, res, next) {
 
 export async function getLawyerByIdOrSlug(req, res, next) {
   try {
-    const { idOrSlug } = req.params;
-    const isObjectId = mongoose.Types.ObjectId.isValid(idOrSlug);
-    const query = isObjectId ? { _id: idOrSlug } : { slug: idOrSlug.toLowerCase() };
-
-    const lawyer = await LawyerProfile.findOne(query)
-      .select(
-        'slug name barEnrolmentNo stateBarCouncil practiceAreas practiceAreaKeys profileTags city languages languagesDetailed experienceYears courtsSummary courtsList about consultationFee durationMinutes image experienceTimeline weeklyAvailability availableSlots verificationStatus'
-      )
-      .lean();
+    const lawyer = await resolveLawyerProfile(req.params.idOrSlug);
 
     if (!lawyer) {
       return res.status(404).json({ message: 'Advocate profile not found.' });
-    }
-
-    let bookedSlots = [];
-    if (typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)) {
-      const bookings = await Booking.find({
-        lawyer: lawyer._id,
-        date: req.query.date,
-        status: { $in: ['Confirmed', 'Awaiting Confirmation'] },
-      })
-        .select('slot')
-        .lean();
-      bookedSlots = bookings.map((b) => b.slot);
     }
 
     return res.status(200).json({
       lawyer: {
         ...lawyer,
         id: lawyer._id.toString(),
+        userId: lawyer.user.toString(),
         _id: undefined,
-        bookedSlots,
+        user: undefined,
       },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function getLawyerSlots(req, res, next) {
+  try {
+    const date = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({ message: 'Query parameter date (YYYY-MM-DD) is required.' });
+    }
+
+    const lawyer = await resolveLawyerProfile(req.params.id);
+    if (!lawyer || lawyer.verificationStatus !== 'Verified') {
+      return res.status(404).json({ message: 'Verified advocate not found.' });
+    }
+
+    const availability = await Availability.findOne({ lawyer: lawyer.user }).lean();
+    if (!availability) {
+      return res.status(200).json({
+        date,
+        lawyerId: lawyer.user.toString(),
+        isDayOff: false,
+        slots: [],
+      });
+    }
+
+    const { isDayOff, reason, slots: scheduledSlots } = generateScheduleSlotsForDate(
+      availability,
+      date
+    );
+
+    if (isDayOff || scheduledSlots.length === 0) {
+      return res.status(200).json({
+        date,
+        lawyerId: lawyer.user.toString(),
+        isDayOff: Boolean(isDayOff),
+        reason: reason || null,
+        slots: [],
+      });
+    }
+
+    const nowMs = Date.now();
+    const futureSlots = scheduledSlots.filter((s) => new Date(s.slotStart).getTime() > nowMs);
+
+    const { startUtc, endUtc } = getUtcRangeForDate(date, availability.timezoneOffsetMinutes ?? 330);
+    const activeBookings = await Booking.find({
+      lawyer: lawyer.user,
+      isActive: true,
+      slotStart: { $gte: startUtc, $lt: endUtc },
+    })
+      .select('slotStart')
+      .lean();
+
+    const bookedTimes = new Set(activeBookings.map((b) => new Date(b.slotStart).getTime()));
+
+    const slots = futureSlots.map((slot) => {
+      const booked = bookedTimes.has(new Date(slot.slotStart).getTime());
+      return {
+        slotStart: slot.slotStart,
+        slotEnd: slot.slotEnd,
+        durationMinutes: slot.durationMinutes,
+        available: !booked,
+      };
+    });
+
+    return res.status(200).json({
+      date,
+      lawyerId: lawyer.user.toString(),
+      isDayOff: false,
+      slots,
     });
   } catch (err) {
     return next(err);

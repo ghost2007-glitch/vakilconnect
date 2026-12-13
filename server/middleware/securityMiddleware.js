@@ -40,3 +40,14 @@ export const authLimiter = rateLimit({
   legacyHeaders: false,
   message: { message: 'Too many authentication attempts. Please wait before trying again.' },
 });
+
+export const bookingLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: Number(process.env.BOOKING_RATE_LIMIT_MAX) || 25,
+  keyGenerator: (req) => req.user?._id?.toString() || req.ip,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: 'Too many booking requests. Please wait a few minutes before trying again.',
+  },
+});

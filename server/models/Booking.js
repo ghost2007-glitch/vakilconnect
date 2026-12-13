@@ -1,5 +1,11 @@
 import mongoose from 'mongoose';
 
+const ACTIVE_STATUSES = new Set(['pending', 'confirmed']);
+
+export function computeIsActive(status) {
+  return ACTIVE_STATUSES.has(status);
+}
+
 const bookingSchema = new mongoose.Schema(
   {
     reference: {
@@ -13,21 +19,43 @@ const bookingSchema = new mongoose.Schema(
       ref: 'User',
       required: true,
     },
+    lawyer: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    lawyerProfile: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'LawyerProfile',
+      required: true,
+    },
+    slotStart: {
+      type: Date,
+      required: true,
+    },
+    slotEnd: {
+      type: Date,
+      required: true,
+    },
+    status: {
+      type: String,
+      enum: ['pending', 'confirmed', 'completed', 'cancelled'],
+      default: 'pending',
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
+    meetingLink: {
+      type: String,
+      default: '',
+      maxlength: 300,
+    },
     clientName: {
       type: String,
       required: true,
       trim: true,
       maxlength: 100,
-    },
-    lawyer: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'LawyerProfile',
-      required: true,
-    },
-    lawyerUser: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User',
-      required: true,
     },
     lawyerSlug: {
       type: String,
@@ -54,26 +82,11 @@ const bookingSchema = new mongoose.Schema(
       default: 'Legal Consultation',
       maxlength: 140,
     },
-    date: {
-      type: String,
-      required: true,
-      match: [/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD'],
-    },
-    slot: {
-      type: String,
-      required: true,
-      maxlength: 20,
-    },
     matterSummary: {
       type: String,
       default: '',
       trim: true,
       maxlength: 500,
-    },
-    status: {
-      type: String,
-      enum: ['Confirmed', 'Awaiting Confirmation', 'Completed', 'Cancelled', 'Declined'],
-      default: 'Awaiting Confirmation',
     },
     fee: {
       type: Number,
@@ -95,6 +108,7 @@ const bookingSchema = new mongoose.Schema(
     },
   },
   {
+    autoIndex: true,
     toJSON: {
       transform(_doc, ret) {
         ret.id = ret._id.toString();
@@ -106,19 +120,38 @@ const bookingSchema = new mongoose.Schema(
   }
 );
 
-// Unique compound index preventing double-booking of the same active lawyer slot
+// Keep isActive synchronized with status automatically on validate & save
+bookingSchema.pre('validate', function syncActiveOnValidate() {
+  this.isActive = computeIsActive(this.status);
+});
+
+bookingSchema.pre('save', function syncActiveOnSave() {
+  this.isActive = computeIsActive(this.status);
+});
+
+bookingSchema.pre('findOneAndUpdate', function syncActiveOnUpdate() {
+  const update = this.getUpdate() || {};
+  const nextStatus = update.status || update.$set?.status;
+  if (nextStatus) {
+    if (!update.$set) update.$set = {};
+    update.$set.isActive = computeIsActive(nextStatus);
+    delete update.isActive;
+  }
+});
+
+// Main double-booking guarantee: at most one active booking per lawyer per slotStart
 bookingSchema.index(
-  { lawyer: 1, date: 1, slot: 1 },
+  { lawyer: 1, slotStart: 1 },
   {
     unique: true,
-    partialFilterExpression: {
-      status: { $in: ['Confirmed', 'Awaiting Confirmation'] },
-    },
+    partialFilterExpression: { isActive: true },
+    name: 'uniq_active_lawyer_slot',
   }
 );
 
 bookingSchema.index({ client: 1, createdAt: -1 });
-bookingSchema.index({ lawyerUser: 1, createdAt: -1 });
+bookingSchema.index({ lawyer: 1, createdAt: -1 });
+bookingSchema.index({ status: 1, isActive: 1, createdAt: 1 });
 
 const Booking = mongoose.model('Booking', bookingSchema);
 export default Booking;

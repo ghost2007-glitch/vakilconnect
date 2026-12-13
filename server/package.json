@@ -8,7 +8,8 @@
     "dev": "node --watch index.js",
     "seed": "node scripts/seed.js",
     "seed:admin": "node scripts/seedAdmin.js",
-    "loadtest": "node scripts/loadtest.js"
+    "loadtest": "node scripts/loadtest.js",
+    "test:booking": "node scripts/testBookingConcurrency.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
@@ -23,7 +24,7 @@
     "hpp": "^0.2.3",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^9.13.4",
-    "zod": "^4.6.7"
+    "zod": "^4.3.6"
   },
   "devDependencies": {
     "autocannon": "^9.0.0"

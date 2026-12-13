@@ -1,6 +1,6 @@
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../services/AuthContext';
-import { formatConsultationDate } from '../services/vakilService';
+import { formatSlotDateTimeIST } from '../services/vakilService';
 
 export default function BookingConfirmationPage() {
   const { state } = useLocation();
@@ -37,7 +37,7 @@ export default function BookingConfirmationPage() {
   }
 
   const fullDateTimeDisplay =
-    booking.fullDateTimeDisplay || `${formatConsultationDate(booking.date)} · ${booking.slot} IST`;
+    booking.fullDateTimeDisplay || formatSlotDateTimeIST(booking.slotStart);
   const durationAndFee =
     booking.durationAndFee ||
     `${booking.durationMinutes || 30} minutes · ₹${(booking.fee || 1500).toLocaleString('en-IN')}`;

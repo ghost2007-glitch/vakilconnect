@@ -1,9 +1,14 @@
 import 'dotenv/config';
 import mongoose from 'mongoose';
-import { connectDB } from '../config/db.js';
+import { connectDB, ensureIndexes } from '../config/db.js';
+import Availability from '../models/Availability.js';
 import Booking from '../models/Booking.js';
 import LawyerProfile from '../models/LawyerProfile.js';
 import User from '../models/User.js';
+import {
+  generateScheduleSlotsForDate,
+  getLocalDateStringFromUtc,
+} from '../services/slotService.js';
 
 if (process.env.NODE_ENV === 'production') {
   console.error('Refusing to run demo seed script when NODE_ENV=production.');
@@ -12,15 +17,31 @@ if (process.env.NODE_ENV === 'production') {
 
 const DEMO_PASSWORD = process.env.DEMO_SEED_PASSWORD || 'Demo@1234';
 
+function getFutureWeekdayDateStr(daysAheadStart) {
+  for (let offset = daysAheadStart; offset < daysAheadStart + 7; offset += 1) {
+    const candidate = new Date(Date.now() + offset * 24 * 60 * 60 * 1000);
+    const dateStr = getLocalDateStringFromUtc(candidate, 330);
+    const [y, m, d] = dateStr.split('-').map((n) => Number.parseInt(n, 10));
+    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    if (dow >= 1 && dow <= 5) {
+      return dateStr;
+    }
+  }
+  return getLocalDateStringFromUtc(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000), 330);
+}
+
 async function seed() {
   try {
     await connectDB();
 
     await Promise.all([
       Booking.deleteMany({}),
+      Availability.deleteMany({}),
       LawyerProfile.deleteMany({}),
       User.deleteMany({}),
     ]);
+
+    await ensureIndexes();
 
     const admin = await User.create({
       name: 'Verification Admin',
@@ -110,15 +131,6 @@ async function seed() {
               'Assisted with writ petitions, civil appeals, and commercial arbitration pleadings at the Delhi High Court.',
           },
         ],
-        weeklyAvailability: [
-          { day: 'Monday', enabled: true, hours: '10:00 AM – 06:00 PM' },
-          { day: 'Tuesday', enabled: true, hours: '10:00 AM – 06:00 PM' },
-          { day: 'Wednesday', enabled: true, hours: '02:00 PM – 07:00 PM' },
-          { day: 'Thursday', enabled: true, hours: '10:00 AM – 06:00 PM' },
-          { day: 'Friday', enabled: true, hours: '10:00 AM – 05:00 PM' },
-          { day: 'Saturday', enabled: false, hours: '10:00 AM – 02:00 PM' },
-        ],
-        availableSlots: ['10:00 AM', '11:30 AM', '03:00 PM', '04:30 PM', '06:00 PM'],
         verificationStatus: 'Verified',
         submittedDate: '01 Dec 2026',
       },
@@ -160,15 +172,6 @@ async function seed() {
               'Appeared in civil and family matters across trial courts and the Bombay High Court.',
           },
         ],
-        weeklyAvailability: [
-          { day: 'Monday', enabled: true, hours: '10:00 AM – 06:00 PM' },
-          { day: 'Tuesday', enabled: true, hours: '10:00 AM – 06:00 PM' },
-          { day: 'Wednesday', enabled: true, hours: '10:00 AM – 06:00 PM' },
-          { day: 'Thursday', enabled: true, hours: '10:00 AM – 06:00 PM' },
-          { day: 'Friday', enabled: true, hours: '10:00 AM – 04:00 PM' },
-          { day: 'Saturday', enabled: true, hours: '10:30 AM – 01:30 PM' },
-        ],
-        availableSlots: ['10:00 AM', '11:30 AM', '02:30 PM', '04:00 PM', '06:30 PM'],
         verificationStatus: 'Verified',
         submittedDate: '03 Dec 2026',
       },
@@ -210,95 +213,157 @@ async function seed() {
               'Practiced criminal trials, cross-examinations, and High Court criminal revisions.',
           },
         ],
-        weeklyAvailability: [
-          { day: 'Monday', enabled: true, hours: '09:30 AM – 06:00 PM' },
-          { day: 'Tuesday', enabled: true, hours: '09:30 AM – 06:00 PM' },
-          { day: 'Wednesday', enabled: true, hours: '09:30 AM – 06:00 PM' },
-          { day: 'Thursday', enabled: true, hours: '09:30 AM – 06:00 PM' },
-          { day: 'Friday', enabled: true, hours: '09:30 AM – 05:00 PM' },
-          { day: 'Saturday', enabled: false, hours: '10:00 AM – 01:00 PM' },
-        ],
-        availableSlots: ['09:30 AM', '11:00 AM', '04:30 PM', '06:00 PM', '07:00 PM'],
         verificationStatus: 'Verified',
         submittedDate: '05 Dec 2026',
       },
     ]);
 
+    const holidayDate = getLocalDateStringFromUtc(
+      new Date(Date.now() + 21 * 24 * 60 * 60 * 1000),
+      330
+    );
+
+    const [avail1, avail2, avail3] = await Availability.create([
+      {
+        lawyer: lawyerUser1._id,
+        lawyerProfile: lawyer1._id,
+        timezoneOffsetMinutes: 330,
+        weeklySchedule: [
+          { dayOfWeek: 1, dayName: 'Monday', enabled: true, startTime: '10:00', endTime: '18:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 2, dayName: 'Tuesday', enabled: true, startTime: '10:00', endTime: '18:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 3, dayName: 'Wednesday', enabled: true, startTime: '14:00', endTime: '19:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 4, dayName: 'Thursday', enabled: true, startTime: '10:00', endTime: '18:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 5, dayName: 'Friday', enabled: true, startTime: '10:00', endTime: '17:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 6, dayName: 'Saturday', enabled: false, startTime: '10:00', endTime: '14:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 0, dayName: 'Sunday', enabled: false, startTime: '10:00', endTime: '14:00', slotDurationMinutes: 30 },
+        ],
+        exceptions: [{ date: holidayDate, isDayOff: true, reason: 'Court vacation day' }],
+      },
+      {
+        lawyer: lawyerUser2._id,
+        lawyerProfile: lawyer2._id,
+        timezoneOffsetMinutes: 330,
+        weeklySchedule: [
+          { dayOfWeek: 1, dayName: 'Monday', enabled: true, startTime: '10:00', endTime: '18:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 2, dayName: 'Tuesday', enabled: true, startTime: '10:00', endTime: '18:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 3, dayName: 'Wednesday', enabled: true, startTime: '10:00', endTime: '18:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 4, dayName: 'Thursday', enabled: true, startTime: '10:00', endTime: '18:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 5, dayName: 'Friday', enabled: true, startTime: '10:00', endTime: '16:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 6, dayName: 'Saturday', enabled: true, startTime: '10:30', endTime: '13:30', slotDurationMinutes: 30 },
+          { dayOfWeek: 0, dayName: 'Sunday', enabled: false, startTime: '10:00', endTime: '14:00', slotDurationMinutes: 30 },
+        ],
+        exceptions: [],
+      },
+      {
+        lawyer: lawyerUser3._id,
+        lawyerProfile: lawyer3._id,
+        timezoneOffsetMinutes: 330,
+        weeklySchedule: [
+          { dayOfWeek: 1, dayName: 'Monday', enabled: true, startTime: '09:30', endTime: '18:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 2, dayName: 'Tuesday', enabled: true, startTime: '09:30', endTime: '18:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 3, dayName: 'Wednesday', enabled: true, startTime: '09:30', endTime: '18:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 4, dayName: 'Thursday', enabled: true, startTime: '09:30', endTime: '18:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 5, dayName: 'Friday', enabled: true, startTime: '09:30', endTime: '17:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 6, dayName: 'Saturday', enabled: false, startTime: '10:00', endTime: '13:00', slotDurationMinutes: 30 },
+          { dayOfWeek: 0, dayName: 'Sunday', enabled: false, startTime: '10:00', endTime: '13:00', slotDurationMinutes: 30 },
+        ],
+        exceptions: [],
+      },
+    ]);
+
+    const futureDate1 = getFutureWeekdayDateStr(2);
+    const futureDate2 = getFutureWeekdayDateStr(4);
+
+    const l1Slots1 = generateScheduleSlotsForDate(avail1, futureDate1).slots;
+    const l1Slots2 = generateScheduleSlotsForDate(avail1, futureDate2).slots;
+    const l2Slots1 = generateScheduleSlotsForDate(avail2, futureDate1).slots;
+
+    const pastStart = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+    const pastEnd = new Date(pastStart.getTime() + 30 * 60 * 1000);
+
     await Booking.create([
       {
         reference: 'VKC-2026-8419',
         client: client1._id,
+        lawyer: lawyerUser1._id,
+        lawyerProfile: lawyer1._id,
+        slotStart: new Date(l1Slots1[1].slotStart),
+        slotEnd: new Date(l1Slots1[1].slotEnd),
+        status: 'confirmed',
+        isActive: true,
+        meetingLink: 'https://meet.vakilconnect.demo/room/vkc-2026-8419',
         clientName: client1.name,
-        lawyer: lawyer1._id,
-        lawyerUser: lawyerUser1._id,
         lawyerSlug: lawyer1.slug,
         lawyerName: lawyer1.name,
         lawyerSubtitle: `${lawyer1.practiceAreas.join(' & ')} · ${lawyer1.barEnrolmentNo}`,
         lawyerPracticeLine: `${lawyer1.practiceAreas.join(' & ')} · Bar Enrolment: ${lawyer1.barEnrolmentNo}`,
         lawyerImage: lawyer1.image,
         practiceTopic: 'Corporate Law · Commercial Lease',
-        date: '2026-12-20',
-        slot: '11:30 AM',
         matterSummary: 'Review of commercial office lease renewal terms in Connaught Place.',
-        status: 'Confirmed',
         fee: lawyer1.consultationFee,
         durationMinutes: lawyer1.durationMinutes,
       },
       {
         reference: 'VKC-2026-8452',
         client: client1._id,
+        lawyer: lawyerUser2._id,
+        lawyerProfile: lawyer2._id,
+        slotStart: new Date(l2Slots1[2].slotStart),
+        slotEnd: new Date(l2Slots1[2].slotEnd),
+        status: 'pending',
+        isActive: true,
+        meetingLink: '',
         clientName: client1.name,
-        lawyer: lawyer2._id,
-        lawyerUser: lawyerUser2._id,
         lawyerSlug: lawyer2.slug,
         lawyerName: lawyer2.name,
         lawyerSubtitle: `${lawyer2.practiceAreas.join(' & ')} · ${lawyer2.barEnrolmentNo}`,
         lawyerPracticeLine: `${lawyer2.practiceAreas.join(' & ')} · Bar Enrolment: ${lawyer2.barEnrolmentNo}`,
         lawyerImage: lawyer2.image,
         practiceTopic: 'Property Law · RERA Consultation',
-        date: '2026-12-22',
-        slot: '04:00 PM',
         matterSummary: 'Delayed possession notice and RERA complaint filing options.',
-        status: 'Awaiting Confirmation',
         fee: lawyer2.consultationFee,
         durationMinutes: lawyer2.durationMinutes,
       },
       {
         reference: 'VKC-2026-8105',
         client: client1._id,
+        lawyer: lawyerUser3._id,
+        lawyerProfile: lawyer3._id,
+        slotStart: pastStart,
+        slotEnd: pastEnd,
+        status: 'completed',
+        isActive: false,
+        meetingLink: 'https://meet.vakilconnect.demo/room/vkc-2026-8105',
         clientName: client1.name,
-        lawyer: lawyer3._id,
-        lawyerUser: lawyerUser3._id,
         lawyerSlug: lawyer3.slug,
         lawyerName: lawyer3.name,
         lawyerSubtitle: `${lawyer3.practiceAreas.join(' & ')} · ${lawyer3.barEnrolmentNo}`,
         lawyerPracticeLine: `${lawyer3.practiceAreas.join(' & ')} · Bar Enrolment: ${lawyer3.barEnrolmentNo}`,
         lawyerImage: lawyer3.image,
         practiceTopic: 'Cyber Law',
-        date: '2026-11-19',
-        slot: '11:00 AM',
         matterSummary: 'Initial advisory regarding online impersonation takedown.',
-        status: 'Completed',
         fee: lawyer3.consultationFee,
         durationMinutes: lawyer3.durationMinutes,
       },
       {
         reference: 'VKC-2026-8490',
         client: client2._id,
+        lawyer: lawyerUser1._id,
+        lawyerProfile: lawyer1._id,
+        slotStart: new Date(l1Slots2[0].slotStart),
+        slotEnd: new Date(l1Slots2[0].slotEnd),
+        status: 'pending',
+        isActive: true,
+        meetingLink: '',
         clientName: client2.name,
-        lawyer: lawyer1._id,
-        lawyerUser: lawyerUser1._id,
         lawyerSlug: lawyer1.slug,
         lawyerName: lawyer1.name,
         lawyerSubtitle: `${lawyer1.practiceAreas.join(' & ')} · ${lawyer1.barEnrolmentNo}`,
         lawyerPracticeLine: `${lawyer1.practiceAreas.join(' & ')} · Bar Enrolment: ${lawyer1.barEnrolmentNo}`,
         lawyerImage: lawyer1.image,
         practiceTopic: 'Property Law · Title Verification',
-        date: '2026-12-23',
-        slot: '10:00 AM',
         matterSummary:
           'Need a 30-minute review of a builder-buyer agreement and chain of title documents for a flat in South Delhi.',
-        status: 'Awaiting Confirmation',
         fee: lawyer1.consultationFee,
         durationMinutes: lawyer1.durationMinutes,
       },
