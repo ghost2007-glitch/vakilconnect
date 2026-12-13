@@ -10,6 +10,13 @@
 
 ---
 
+## Live Demo
+
+- **Frontend App:** [https://vakilconnect.vercel.app](https://vakilconnect.vercel.app)
+- **Backend API:** [https://vakilconnect-api.vercel.app/api/health](https://vakilconnect-api.vercel.app/api/health)
+
+---
+
 ## Overview
 
 ### The Problem
