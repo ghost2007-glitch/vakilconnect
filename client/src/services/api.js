@@ -3,7 +3,9 @@ import axios from 'axios';
 export const UNAUTHORIZED_EVENT = 'vakilconnect:unauthorized';
 
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:5000/api',
+  baseURL:
+    import.meta.env.VITE_API_URL ||
+    (import.meta.env.PROD ? '/api' : 'http://localhost:5000/api'),
   timeout: 15000,
   withCredentials: true,
   headers: {

@@ -11,7 +11,31 @@ import {
 } from '../services/slotService.js';
 
 if (process.env.NODE_ENV === 'production') {
-  console.error('Refusing to run demo seed script when NODE_ENV=production.');
+  console.error('Refusing to run seed script when NODE_ENV=production.');
+  process.exit(1);
+}
+
+if (process.env.ALLOW_SEED !== 'true' || !process.argv.includes('--confirm-seed')) {
+  console.error(
+    'Refusing to seed database without explicit opt-in.\nRun: ALLOW_SEED=true node scripts/seed.js --confirm-seed'
+  );
+  process.exit(1);
+}
+
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+const ADMIN_NAME = (process.env.ADMIN_NAME || 'Verification Admin').trim();
+
+if (
+  !ADMIN_EMAIL ||
+  !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ADMIN_EMAIL) ||
+  ADMIN_PASSWORD.length < 8 ||
+  !/[A-Za-z]/.test(ADMIN_PASSWORD) ||
+  !/\d/.test(ADMIN_PASSWORD)
+) {
+  console.error(
+    'ADMIN_EMAIL (valid email) and ADMIN_PASSWORD (min 8 chars, containing a letter and a number) environment variables are required.'
+  );
   process.exit(1);
 }
 
@@ -44,9 +68,9 @@ async function seed() {
     await ensureIndexes();
 
     const admin = await User.create({
-      name: 'Verification Admin',
-      email: 'admin@vakilconnect.demo',
-      password: DEMO_PASSWORD,
+      name: ADMIN_NAME,
+      email: ADMIN_EMAIL,
+      password: ADMIN_PASSWORD,
       role: 'admin',
     });
 

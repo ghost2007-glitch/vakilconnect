@@ -65,6 +65,8 @@ vakilconnect/
 ├── README.md
 ├── client/                          # React + Vite frontend
 │   ├── .env.example
+│   ├── .env.production              # Uses relative /api base URL in production builds
+│   ├── vercel.json                  # /api proxy rewrite + SPA /index.html fallback
 │   ├── index.html
 │   ├── tailwind.config.js
 │   ├── public/images/               # Editorial & advocate portrait assets
@@ -74,13 +76,16 @@ vakilconnect/
 │       └── services/                # Axios instance (api.js), AuthContext, date/filter helpers
 └── server/                          # Node.js + Express + MongoDB backend
     ├── .env.example
-    ├── index.js                     # Express app, Helmet, CORS allowlist, sanitizers, rate limits, graceful shutdown
-    ├── config/db.js                 # Mongoose connection with pool configuration
+    ├── api/index.js                 # Vercel serverless entrypoint exporting Express app
+    ├── app.js                       # Express app, Helmet, CORS allowlist, sanitizers, rate limits, Cron route
+    ├── index.js                     # Local development entrypoint (app.listen + background timer)
+    ├── vercel.json                  # Rewrites all requests to /api and schedules /api/cron/expire-bookings
+    ├── config/db.js                 # Cached Mongoose connection (serverless + local pool) & index verifier
     ├── controllers/                 # authController, lawyerController, bookingController, workspaceController
     ├── middleware/                  # protect, authorizeRoles, validateBody, validateObjectId, rate limiters
-    ├── models/                      # User, LawyerProfile, Booking (with compound & filter indexes)
+    ├── models/                      # User, LawyerProfile, Availability, Booking (uniq_active_lawyer_slot)
     ├── routes/                      # authRoutes, lawyerRoutes, bookingRoutes, dashboardRoutes
-    ├── scripts/                     # seed.js (demo data), seedAdmin.js, loadtest.js (autocannon)
+    ├── scripts/                     # seed.js (opt-in demo + env admin), seedAdmin.js, loadtest.js, testBookingConcurrency.js
     └── validation/                  # Zod input schemas
 ```
 
@@ -181,8 +186,14 @@ MONGO_URI=mongodb://127.0.0.1:27017/vakilconnect
 JWT_SECRET=replace_with_a_long_random_secret_at_least_32_characters
 JWT_EXPIRES_IN=1d
 CLIENT_ORIGIN=http://localhost:5173,http://localhost:5174
+CLIENT_URL=http://localhost:5173
+CRON_SECRET=replace_with_a_random_cron_secret_at_least_16_chars
 API_RATE_LIMIT_MAX=1000
 AUTH_RATE_LIMIT_MAX=20
+
+# Required only when running seed scripts locally
+ADMIN_EMAIL=your-private-admin-email@example.com
+ADMIN_PASSWORD=your-private-admin-password
 ```
 
 ```bash
@@ -192,12 +203,18 @@ VITE_API_URL=http://localhost:5000/api
 
 ### 3. Seed Demo Data
 
+The seed script always refuses to run when `NODE_ENV=production`, requires an explicit opt-in (`ALLOW_SEED=true` + `--confirm-seed`), and reads admin credentials strictly from `ADMIN_EMAIL` and `ADMIN_PASSWORD`:
+
 ```bash
 cd server
-npm run seed
+# PowerShell:
+$env:ALLOW_SEED="true"; $env:ADMIN_EMAIL="admin@example.com"; $env:ADMIN_PASSWORD="YourStrongPassword1"; npm run seed -- --confirm-seed
+
+# bash / zsh:
+ALLOW_SEED=true ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD=YourStrongPassword1 node scripts/seed.js --confirm-seed
 ```
 
-> **Note:** `npm run seed` clears existing collections and refuses to run when `NODE_ENV=production`.
+> **Note:** To seed MongoDB Atlas once from your machine, temporarily pass your Atlas `MONGO_URI` when running the command above locally (with `NODE_ENV` unset or `development`). Never commit `MONGO_URI` or admin passwords.
 
 ### 4. Run Both Apps
 
@@ -215,11 +232,11 @@ npm run dev
 
 ## Demo Credentials
 
-> **Important:** These are fake demo accounts created solely by `npm run seed` for local evaluation and testing.
+> **Important:** The client and lawyer accounts below are fake demo accounts created by the seed script for evaluation and testing. **Admin access is private**—admin credentials are injected exclusively via `ADMIN_EMAIL` and `ADMIN_PASSWORD` environment variables during seeding and are never published.
 
 | Role | Name | Email | Password | Lands On |
 | :--- | :--- | :--- | :--- | :--- |
-| **Admin** | Verification Admin | `admin@vakilconnect.demo` | `Demo@1234` | `/admin/dashboard` |
+| **Admin** | Verification Admin | *Private (`ADMIN_EMAIL`)* | *Private (`ADMIN_PASSWORD`)* | `/admin/dashboard` |
 | **Lawyer 1** | Adv. Arjun Mehta | `lawyer1@vakilconnect.demo` | `Demo@1234` | `/lawyer/dashboard` |
 | **Lawyer 2** | Adv. Priya Sharma | `lawyer2@vakilconnect.demo` | `Demo@1234` | `/lawyer/dashboard` |
 | **Lawyer 3** | Adv. Rohan Deshmukh | `lawyer3@vakilconnect.demo` | `Demo@1234` | `/lawyer/dashboard` |
@@ -240,6 +257,35 @@ VakilConnect prevents race conditions and overlapping consultations at the datab
   - Fired **50 simultaneous `POST /api/bookings` requests** from 50 distinct logged-in client accounts for the same lawyer and UTC `slotStart`.
   - **Result:** Exactly **1 booking created (`201`)**, **49 rejected (`409 Conflict`)**, and **1 active booking document** persisted in MongoDB.
   - Verified that cancelling the winning booking immediately frees the slot for rebooking (`201`), past and unscheduled slots are rejected (`400`), and cross-client/cross-lawyer ownership checks return `403`.
+
+---
+
+## Deployment
+
+VakilConnect is deployed as **two separate Vercel projects** linked to the same GitHub repository (`main` branch auto-deploy):
+
+| Project | Root Directory | Purpose |
+| :--- | :--- | :--- |
+| `vakilconnect` | `client` | React + Vite SPA + `/api/(.*)` proxy rewrite to backend |
+| `vakilconnect-api` | `server` | Express serverless API (`api/index.js`) + Cron endpoint |
+
+### First-Party Cookie Proxy
+In production, the frontend builds with `VITE_API_URL=/api` (`client/.env.production`) and `client/vercel.json` rewrites `/api/(.*)` to the deployed `vakilconnect-api` backend **before** the SPA fallback rewrite (`/(.*) -> /index.html`). All authentication cookies remain first-party on the frontend origin.
+
+### Required Environment Variables (Names Only)
+
+Configure these in **Vercel Project Settings -> Environment Variables** for `vakilconnect-api`:
+- `MONGO_URI` — MongoDB Atlas connection string
+- `JWT_SECRET` — Random cryptographic secret (32+ characters, distinct from local dev)
+- `CLIENT_URL` — Deployed frontend origin (`https://<your-frontend-domain>`) for strict CORS allowlisting
+- `CRON_SECRET` — Random secret (16+ characters) verified in `Authorization: Bearer ...` on `/api/cron/expire-bookings`
+- `NODE_ENV` — `production`
+
+### Scheduled Pending-Booking Expiration (Vercel Cron)
+`server/vercel.json` configures a daily Vercel Cron job hitting `GET /api/cron/expire-bookings`. The handler validates the `CRON_SECRET` Bearer token in constant time before calling `expireStalePendingBookings()` to cancel `pending` bookings older than 24 hours (`isActive: false`), freeing those slots.
+
+### MongoDB Atlas Network Setting
+Because Vercel serverless functions use dynamic outbound IP addresses, add `0.0.0.0/0` ("Allow Access from Anywhere") under **MongoDB Atlas -> Network Access -> IP Access List**, combined with strong SCRAM database user credentials in `MONGO_URI`.
 
 ---
 
