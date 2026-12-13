@@ -1,0 +1,263 @@
+# VakilConnect
+
+**Direct legal consultations with Bar-verified advocates across India.**
+
+[![Stack: MERN](https://img.shields.io/badge/Stack-MERN-132238)](#tech-stack)
+[![Backend: Node.js & Express](https://img.shields.io/badge/Node.js-Express-166534)](#tech-stack)
+[![Frontend: React & Vite](https://img.shields.io/badge/React-Vite%20%2B%20Tailwind-223148)](#tech-stack)
+[![Database: MongoDB](https://img.shields.io/badge/Database-MongoDB%20%2B%20Mongoose-C29B47)](#tech-stack)
+[![License: MIT](https://img.shields.io/badge/License-MIT-795905)](#license)
+
+---
+
+## Overview
+
+### The Problem
+Finding an advocate in India often relies on word of mouth or opaque directories filled with star ratings and paid "top lawyer" rankings. Clients struggle to verify Bar Council enrolment credentials, understand court experience, or book a preliminary consultation time without back-and-forth phone calls.
+
+### The Solution
+**VakilConnect** connects clients with Bar-verified advocates through an authoritative, editorial interface. Clients can filter advocates by practice area, city, spoken languages, and courtroom experience, inspect verified Bar Council enrolment numbers, and book 30-minute consultation slots directly—while advocates and verification administrators manage requests and credentials inside dedicated role-protected workspaces.
+
+> **Disclaimer:** *Demo project. Not legal advice.* No star ratings, numerical review scores, or "top lawyer" rankings are displayed anywhere on the platform.
+
+---
+
+## Features
+
+### For Clients
+- **Search & Multi-Faceted Filtering:** Debounced text search plus filters for practice area, city, spoken language, and years of experience with server-side pagination.
+- **Verified Advocate Profiles:** View Bar Council enrolment numbers, biography, courts practiced in, languages, and career timelines.
+- **Slot-Based Consultation Booking:** Pick a date and available IST time slot (with double-booking prevention enforced at the database level).
+- **Client Dashboard (`/client/dashboard`) & My Bookings (`/client/bookings`):** Track confirmed and pending requests, reschedule slots, cancel pending requests, or review past consultations.
+
+### For Lawyers (Advocates)
+- **Role-Based Registration:** Self-register as an advocate (`I am a Lawyer`), automatically provisioning a pending advocate profile for verification.
+- **Advocate Workspace (`/lawyer/dashboard`):** View incoming consultation requests and accept or decline bookings.
+- **Profile Editor (`/lawyer/profile`):** Update city of practice, courts practiced in, languages spoken, and biography.
+- **Weekly Availability Editor (`/lawyer/availability`):** Toggle recurring consultation days and hours.
+
+### For Admin
+- **Verification Queue (`/admin/dashboard`):** Review advocate submissions, inspect Bar Council enrolment numbers and State Bar Councils, and verify, reject, or reset advocate verification status.
+
+---
+
+## Tech Stack
+
+| Layer | Technology | Purpose |
+| :--- | :--- | :--- |
+| **Frontend** | React 19, Vite, React Router v7 | Single-page application with `React.lazy` code-split role routes |
+| **Styling** | Tailwind CSS v3, `@tailwindcss/forms` | Editorial design tokens (`Alegreya`, `Lato`, `Source Code Pro`) |
+| **HTTP Client** | Axios (`withCredentials: true`) | Cookie-backed API calls and centralized `401` session handling |
+| **Backend** | Node.js, Express 4 | REST API, RBAC middleware, security headers, rate limiting |
+| **Database** | MongoDB, Mongoose 9 | Indexed schemas, connection pooling (`maxPoolSize: 50`), unique slot locks |
+| **Auth & Validation** | JWT (`jsonwebtoken`), native `bcrypt`, `zod` | `httpOnly` cookie sessions, cost-12 password hashing, strict schema validation |
+| **Security & Perf** | `helmet`, `express-rate-limit`, `express-mongo-sanitize`, `hpp`, `compression` | Header hardening, brute-force protection, NoSQL injection & HPP defense, gzip |
+
+---
+
+## Architecture
+
+### Folder Structure
+
+```text
+vakilconnect/
+├── .gitignore
+├── README.md
+├── client/                          # React + Vite frontend
+│   ├── .env.example
+│   ├── index.html
+│   ├── tailwind.config.js
+│   ├── public/images/               # Editorial & advocate portrait assets
+│   └── src/
+│       ├── components/              # Header (role-aware), Footer, Layout, Badge, LawyerCard, ProtectedRoute, RoleRoute
+│       ├── pages/                   # Landing, SearchResults, LawyerProfile, Login, Register, Client/Lawyer/Admin Dashboards, 404
+│       └── services/                # Axios instance (api.js), AuthContext, date/filter helpers
+└── server/                          # Node.js + Express + MongoDB backend
+    ├── .env.example
+    ├── index.js                     # Express app, Helmet, CORS allowlist, sanitizers, rate limits, graceful shutdown
+    ├── config/db.js                 # Mongoose connection with pool configuration
+    ├── controllers/                 # authController, lawyerController, bookingController, workspaceController
+    ├── middleware/                  # protect, authorizeRoles, validateBody, validateObjectId, rate limiters
+    ├── models/                      # User, LawyerProfile, Booking (with compound & filter indexes)
+    ├── routes/                      # authRoutes, lawyerRoutes, bookingRoutes, dashboardRoutes
+    ├── scripts/                     # seed.js (demo data), seedAdmin.js, loadtest.js (autocannon)
+    └── validation/                  # Zod input schemas
+```
+
+### Role-Based Login & Redirect Flow
+
+1. **Session Restoration:** On app mount, `AuthContext` calls `GET /api/auth/me` with `withCredentials: true`. `ProtectedRoute` and `RoleRoute` wait for `loading` to complete before evaluating redirects, preventing flash or redirect loops on refresh.
+2. **Authentication:** Submitting `/login` or `/register` authenticates against Express, which sets an `httpOnly`, `sameSite` JWT cookie (`vakilconnect_token`) and returns the sanitized user object (`id`, `name`, `email`, `role`).
+3. **Role Redirects:**
+   - `client` → `/client/dashboard`
+   - `lawyer` → `/lawyer/dashboard`
+   - `admin` → `/admin/dashboard`
+4. **Cross-Role & Guest Protection:**
+   - Guests hitting `/client/*`, `/lawyer/*`, or `/admin/*` are sent to `/login` and returned to their requested path after login *only if their authenticated role permits it*.
+   - Authenticated users visiting `/login`, `/register`, or another role's routes are immediately redirected to their own dashboard.
+   - Any `401` on a protected call clears client session state once and redirects to `/login` without looping.
+
+### Consultation Booking Flow
+
+1. A visitor searches verified advocates via `GET /api/lawyers` (paginated, `.lean()`, projected fields) and opens `/lawyers/:slug`.
+2. Selecting a date queries `GET /api/lawyers/:slug?date=YYYY-MM-DD`, returning already-booked slots so unavailable times are disabled.
+3. Logged-in **clients** submit `POST /api/bookings`. MongoDB enforces a unique partial compound index on `{ lawyer, date, slot }` for active statuses (`Confirmed`, `Awaiting Confirmation`), returning `409 Conflict` if two clients race for the same slot.
+4. Confirming creates a `VKC-2026-*` reference visible in both the Client Dashboard and the Advocate's Booking Requests queue.
+
+---
+
+## Security Measures Implemented
+
+- **Password Encryption:** Passwords hashed with native C++ `bcrypt` (`cost factor = 12`). Password fields use `select: false` and are stripped in schema `toJSON` transforms.
+- **Cookie-Based JWT Sessions:** Signed with `HS256` (`issuer`, `audience`, `1d` expiry) from `.env` `JWT_SECRET` and stored strictly in an `httpOnly`, `sameSite` (`strict` in production, `lax` in local dev), `secure` (in production) cookie—never in `localStorage`. `POST /api/auth/logout` clears the cookie.
+- **Server-Side RBAC & Registration Guard:** `protect` verifies the cookie JWT and validates `decoded.role === user.role`; `authorizeRoles(...roles)` enforces `403 Forbidden` on role mismatches. `POST /api/auth/register` strictly restricts `role` to `"client"` or `"lawyer"` via Zod; admin accounts can only be created by the seed script.
+- **Input & Parameter Validation:** All request bodies are validated with strict `zod` schemas (email format, password ≥ 8 chars with letter + number, length bounds), and all `:id` route parameters are checked with `mongoose.Types.ObjectId.isValid`.
+- **Middleware Defense-in-Depth:** `helmet()` security headers, strict `CLIENT_ORIGIN` CORS allowlist (no wildcards), `express-rate-limit` (global + stricter limit on `/api/auth/login` and `/api/auth/register`), `express-mongo-sanitize`, `hpp`, and a `16kb` JSON payload limit.
+- **Ownership Enforcement:** Clients can only list, cancel, or reschedule their own bookings; advocates can only view/respond to their own requests and update their own profile/availability.
+- **Production-Safe Error Handler:** Generic `"Invalid email or password."` on failed logins and zero stack traces or internal details leaked when `NODE_ENV=production`.
+
+---
+
+## API Endpoints
+
+| Method | Route | Access Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/health` | Public | Server & MongoDB health check |
+| `POST` | `/api/auth/register` | Public | Register as `client` or `lawyer` and set `httpOnly` cookie |
+| `POST` | `/api/auth/login` | Public | Authenticate user and set `httpOnly` cookie |
+| `POST` | `/api/auth/logout` | Public | Clear authentication cookie |
+| `GET` | `/api/auth/me` | Authenticated | Return current authenticated user |
+| `GET` | `/api/lawyers` | Public | Paginated, filtered list of verified advocates |
+| `GET` | `/api/lawyers/:idOrSlug` | Public | Advocate profile + booked slots for `?date=YYYY-MM-DD` |
+| `POST` | `/api/bookings` | `client` | Create a consultation booking (unique slot protected) |
+| `GET` | `/api/client/dashboard` | `client` | Client dashboard summary + paginated bookings |
+| `GET` | `/api/client/bookings` | `client` | Client's own paginated bookings |
+| `PATCH` | `/api/client/bookings/:id` | `client` (owner) | Cancel or reschedule own booking |
+| `GET` | `/api/lawyer/dashboard` | `lawyer` | Advocate profile + paginated incoming requests |
+| `GET` | `/api/lawyer/requests` | `lawyer` | Paginated requests addressed to the advocate |
+| `PATCH` | `/api/lawyer/requests/:id` | `lawyer` (owner) | Confirm or decline an incoming booking request |
+| `PUT` | `/api/lawyer/profile` | `lawyer` (owner) | Update advocate city, courts, languages, and bio |
+| `PUT` | `/api/lawyer/availability` | `lawyer` (owner) | Update recurring weekly availability |
+| `GET` | `/api/admin/dashboard` | `admin` | Paginated advocate verification queue |
+| `PATCH` | `/api/admin/verifications/:id` | `admin` | Set advocate verification status (`Verified`/`Rejected`/`Pending`) |
+
+---
+
+## Getting Started
+
+### Prerequisites
+- Node.js `v20+` (tested on `v24.19.0`)
+- MongoDB running locally (e.g., `mongodb://127.0.0.1:27017`) or a MongoDB Atlas connection string
+
+### 1. Clone & Install
+
+```bash
+git clone https://github.com/ghost2007-glitch/vakilconnect.git
+cd vakilconnect
+
+# Install backend dependencies
+cd server
+npm install
+
+# Install frontend dependencies
+cd ../client
+npm install
+```
+
+### 2. Environment Setup
+
+Create `server/.env` from `server/.env.example` and `client/.env` from `client/.env.example`:
+
+```bash
+# server/.env
+PORT=5000
+NODE_ENV=development
+MONGO_URI=mongodb://127.0.0.1:27017/vakilconnect
+JWT_SECRET=replace_with_a_long_random_secret_at_least_32_characters
+JWT_EXPIRES_IN=1d
+CLIENT_ORIGIN=http://localhost:5173,http://localhost:5174
+API_RATE_LIMIT_MAX=1000
+AUTH_RATE_LIMIT_MAX=20
+```
+
+```bash
+# client/.env
+VITE_API_URL=http://localhost:5000/api
+```
+
+### 3. Seed Demo Data
+
+```bash
+cd server
+npm run seed
+```
+
+> **Note:** `npm run seed` clears existing collections and refuses to run when `NODE_ENV=production`.
+
+### 4. Run Both Apps
+
+```bash
+# Terminal 1 — Backend (default port 5000)
+cd server
+npm run dev
+
+# Terminal 2 — Frontend (default port 5173, falls back to 5174 if 5173 is busy)
+cd client
+npm run dev
+```
+
+---
+
+## Demo Credentials
+
+> **Important:** These are fake demo accounts created solely by `npm run seed` for local evaluation and testing.
+
+| Role | Name | Email | Password | Lands On |
+| :--- | :--- | :--- | :--- | :--- |
+| **Admin** | Verification Admin | `admin@vakilconnect.demo` | `Demo@1234` | `/admin/dashboard` |
+| **Lawyer 1** | Adv. Arjun Mehta | `lawyer1@vakilconnect.demo` | `Demo@1234` | `/lawyer/dashboard` |
+| **Lawyer 2** | Adv. Priya Sharma | `lawyer2@vakilconnect.demo` | `Demo@1234` | `/lawyer/dashboard` |
+| **Lawyer 3** | Adv. Rohan Deshmukh | `lawyer3@vakilconnect.demo` | `Demo@1234` | `/lawyer/dashboard` |
+| **Client 1** | Siddharth Rao | `client1@vakilconnect.demo` | `Demo@1234` | `/client/dashboard` |
+| **Client 2** | Neha Kulkarni | `client2@vakilconnect.demo` | `Demo@1234` | `/client/dashboard` |
+
+---
+
+## Performance & Load-Test Results
+
+Tested locally using `autocannon` (`server/scripts/loadtest.js`) simulating **100 concurrent users** cycling across `POST /api/auth/login`, `GET /api/lawyers?page=1&limit=10`, and `GET /api/lawyers/arjun-mehta?date=2026-12-20` for **30 seconds** (`UV_THREADPOOL_SIZE=16`, benchmark rate-limit ceiling lifted during test):
+
+- **Bottleneck Found & Fixed:** Initial load testing with pure-JS `bcryptjs` (cost factor 12) froze the single Node.js event loop under 100 concurrent logins, causing 100% request timeouts. Switching to native C++ `bcrypt` (offloading Blowfish hashing to `libuv` worker threads with `UV_THREADPOOL_SIZE=16`) alongside Mongoose `maxPoolSize: 50`, `.lean()` queries, field projections, compound indexes, and `compression` resolved the bottleneck completely.
+- **Measured Results (30.18s, 100 connections):**
+  - **Completed Requests:** `2,483` (`2xx`: `2,483`)
+  - **Throughput (avg):** `82.77 req/sec` (`199 kB/sec`)
+  - **Latency (avg):** `1,142.74 ms` (includes cost-12 `bcrypt` login verification on 1/3 of requests; `p50`: `174 ms`, `2.5%`: `2 ms`)
+  - **Latency (p90 / p97.5 / p99):** `3,435 ms` / `3,842 ms` / `3,941 ms`
+  - **Error Rate:** `0.00%` (`0` non-2xx, `0` socket errors, `0` timeouts)
+
+---
+
+## Screenshots
+
+- *Landing Page (`/`) — Hero Search, Practice Areas & How It Works* (`docs/screenshots/landing.png`)
+- *Search Results (`/lawyers`) — Filter Sidebar & Bar-Verified Advocate Cards* (`docs/screenshots/search.png`)
+- *Advocate Profile (`/lawyers/arjun-mehta`) — Credentials, Timeline & Booking Panel* (`docs/screenshots/profile.png`)
+- *Client, Lawyer & Admin Dashboards* (`docs/screenshots/dashboards.png`)
+
+---
+
+## Future Improvements
+
+- **Online Payments:** Razorpay/Stripe integration for consultation fee escrow and automated invoices.
+- **Real-Time Messaging:** Encrypted pre-consultation document sharing and WebSocket chat.
+- **Video Call Integration:** Built-in WebRTC / LiveKit consultation rooms inside the browser.
+- **Email & Calendar Notifications:** Automated ICS invites and reminder emails via transactional mailers.
+- **Moderated Case Feedback:** Structured procedural feedback without marketplace star rankings.
+
+---
+
+## License
+
+This project is licensed under the **MIT License**.
+
+**Author:** Dinesh (`@ghost2007-glitch`)
